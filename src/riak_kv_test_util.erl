@@ -275,8 +275,6 @@ dep_apps(Test, Extra) ->
             %% release packaging. These can be overridden by the
             %% Extra fun.
             TestDir = riak_core_test_util:get_test_dir(Test),
-            application:set_env(
-                riak_ensemble, data_root, filename:join(TestDir, "ensemble")),
             application:set_env(riak_core, ring_creation_size, 64),
             application:set_env(
                 riak_core, ring_state_dir, filename:join(TestDir, "ring")),
@@ -300,7 +298,7 @@ dep_apps(Test, Extra) ->
     [
         Silencer, exometer_core, runtime_tools,
         mochiweb, webmachine, sidejob, poolboy, basho_stats, bitcask,
-        eleveldb, riak_core, riak_pipe, riak_api, riak_dt, riak_pb,
+        eleveldb, riak_core, riak_api, riak_dt, riak_pb,
         riak_kv, DefaultSetupFun, Extra
     ].
 

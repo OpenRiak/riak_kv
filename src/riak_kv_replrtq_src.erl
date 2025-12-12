@@ -35,7 +35,7 @@
         handle_continue/2,
         terminate/2,
         code_change/3,
-        format_status/2]).
+        format_status/1]).
 
 -export([start_link/0,
     start_link/1,
@@ -702,12 +702,11 @@ handle_continue({repl, ReplEntry, [QueueName|OtherQueues]}, State) ->
                 {continue, {repl, ReplEntry, OtherQueues}}}
     end.
 
-format_status(normal, [_PDict, State]) ->
-    State;
-format_status(terminate, [_PDict, State]) ->
-    State#state{
-        queue_local = not_logged,
-        queue_overflow = not_logged}.
+format_status(Status) ->
+    State = maps:get(state, Status),
+    UpdState =
+        State#state{queue_local = not_logged, queue_overflow = not_logged},
+    maps:put(state, UpdState, Status).
 
 terminate(_Reason, State) ->
     lists:foreach(
@@ -903,13 +902,18 @@ format_status_test() ->
     start_rtq(),
     {status, _, {module, gen_server}, SItemL} =
         sys:get_status(riak_kv_replrtq_src),
-    S = lists:keyfind(state, 1, lists:nth(5, SItemL)),
-    ?assert(is_list(S#state.queue_local)),
-    ?assert(is_list(S#state.queue_overflow)),
-    ST = format_status(terminate, [dict:new(), S]),
-    ?assertMatch(not_logged, ST#state.queue_local),
-    ?assertMatch(not_logged, ST#state.queue_overflow),
+    S = get_state_fromstatus(SItemL),
+    ?assertMatch(not_logged, S#state.queue_local),
+    ?assertMatch(not_logged, S#state.queue_overflow),
     stop().
+
+get_state_fromstatus(SItemL) ->
+    match_state(lists:nth(5, SItemL)).
+
+match_state([{data,[{"State", S}]}|_T]) when is_record(S, state) ->
+    S;
+match_state([_H|T]) ->
+    match_state(T).
 
 basic_singlequeue_test() ->
     start_rtq(),
