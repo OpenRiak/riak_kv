@@ -426,10 +426,12 @@ expand_query_reason(Stage, Reason) ->
         )
     ).
 
--spec return_json_error(string(), request_data()) -> request_data().
+-spec return_json_error(unicode:chardata(), request_data()) ->
+    request_data().
 return_json_error(Reason, RD) ->
     wrq:append_to_resp_body(
-        riak_kv_wm_json:encode(#{error => Reason}),
+        riak_kv_wm_json:encode(
+            #{error => unicode:characters_to_binary(Reason)}),
         wrq:set_resp_header(
             ?HEAD_CTYPE, "application/json", RD
         )
@@ -832,6 +834,19 @@ invalid_json_test() ->
     ?assertMatch(
         {error, "Malformed json request - {invalid_byte,34}"},
         R
+    ).
+
+json_error_test() ->
+    RD = wrq:create('POST', {1, 1}, "/", mochiweb_headers:empty()),
+    lists:foreach(
+        fun(Reason) ->
+            ?assertMatch(
+                #{<<"error">> := <<"Bad request\n">>},
+                riak_kv_wm_json:decode(
+                    wrq:resp_body(return_json_error(Reason, RD)))
+            )
+        end,
+        ["Bad request\n", <<"Bad request\n">>, ["Bad", [" request"], "\n"]]
     ).
 
 simple_query_test() ->
