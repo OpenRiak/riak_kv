@@ -124,7 +124,7 @@ aggregate_results(Pid, Results) when is_list(Results) ->
     gen_server:cast(Pid, {aggregate_results, Results}).
 
 -spec return_results(
-    {node(), pid(), binary()} | binary(),
+    {node(), pid(), binary()} | binary() | unknown_node | invalid,
     pos_integer(),
     riak_object:bucket()
 ) ->
@@ -176,6 +176,9 @@ return_results({Node, Pid, Reference}, MaxResults, B) ->
                 ),
                 {error, unexpected_error}
     end;
+return_results(unknown_node, _MaxResults, _B) ->
+    ?LOG_WARNING("Queue reference received for an unknown node"),
+    {error, node_unreachable};
 return_results(_UnexpectedRefFormat, _MaxResults, _B) ->
     ?LOG_WARNING("Queue reference received in unexpected format"),
     {error, unexpected_reference_format}.
@@ -365,9 +368,45 @@ check_pid(Pid) ->
 encode_ref(Ref) ->
     safe_encode(term_to_binary({node(), self(), Ref})).
 
--spec decode_ref(binary()) -> {node(), pid(), binary()}.
+-spec decode_ref(binary()) -> {node(), pid(), binary()}|unknown_node|invalid.
 decode_ref(B64Ref) ->
-    binary_to_term(safe_decode(B64Ref)).
+    % The reference is returned by the client, so it is decoded without
+    % creating atoms, and anything other than a reference made by
+    % encode_ref/1 is rejected
+    try binary_to_term(safe_decode(B64Ref), [safe]) of
+        {N, P, R} when is_atom(N), is_pid(P), is_binary(R) ->
+            {N, P, R};
+        _ ->
+            invalid
+    catch
+        error:_ ->
+            unknown_node_ref(B64Ref)
+    end.
+
+%% A reference that only fails to decode because its node name is not a known
+%% atom was made by a node this node does not know of.  That is reported as
+%% unknown_node, so the caller gets the same error as for a node that cannot
+%% be reached, and the node name is not added to the atom table.
+-spec unknown_node_ref(binary()) -> unknown_node|invalid.
+unknown_node_ref(B64Ref) ->
+    try
+        <<131, 104, 3, AtomTag, Rest0/binary>> = safe_decode(B64Ref),
+        Rest =
+            case AtomTag of
+                T when T == 100; T == 118 ->
+                    <<L:16/integer, _:L/binary, R0/binary>> = Rest0,
+                    R0;
+                T when T == 115; T == 119 ->
+                    <<L:8/integer, _:L/binary, R0/binary>> = Rest0,
+                    R0
+            end,
+        {P, R} = binary_to_term(<<131, 104, 2, Rest/binary>>, [safe]),
+        true = is_pid(P) andalso is_binary(R),
+        unknown_node
+    catch
+        _:_ ->
+            invalid
+    end.
 
 -if(?OTP_RELEASE < 26).
 safe_encode(Bin) ->
@@ -598,6 +637,37 @@ fetch_keys_in_batches(MaxResults, Acc, QFR, Bucket, AccOpt) ->
         {Rsp, Rcv} when Rsp < Rcv ->
             fetch_keys_in_batches(MaxResults, UpdAcc, QFR, Bucket, AccOpt)
     end.
+
+bad_reference_test() ->
+    UnknownNode =
+        <<131, 104, 3,
+            100, 0, 23, "riak_kv_no_node@nowhere",
+            103, 100, 0, 13, "nonode@nohost", 0:32, 0:32, 0,
+            109, 0:32>>,
+    lists:foreach(
+        fun(BadRef) ->
+            ?assertMatch(
+                {error, unexpected_reference_format},
+                return_results(BadRef, 10, <<"B">>)
+            )
+        end,
+        [
+            <<"not base64!">>,
+            <<>>,
+            safe_encode(<<"not a term">>),
+            safe_encode(term_to_binary({node(), self()})),
+            safe_encode(term_to_binary({node(), not_a_pid, <<"R">>})),
+            safe_encode(<<131, 104, 3, 100, 0, 23, "riak_kv_no_node@nowhere">>)
+        ]
+    ),
+    ?assertMatch(
+        {error, node_unreachable},
+        return_results(safe_encode(UnknownNode), 10, <<"B">>)
+    ),
+    ?assertError(
+        badarg,
+        binary_to_existing_atom(<<"riak_kv_no_node@nowhere">>)
+    ).
 
 -if(?OTP_RELEASE == 26).
 legacy_encode(Bin) ->
