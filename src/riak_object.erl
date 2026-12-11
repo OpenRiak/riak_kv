@@ -1847,7 +1847,7 @@ decode_vclock(EncodedVClock) ->
     % so switching will not be a problem. But upgrading from first version
     % without embedded encoding is handled by the try/catch. We should be
     % able to remove that expensive part a couple of releases after 1.4
-    {Method, EncodedVClock2} = try binary_to_term(EncodedVClock)
+    {Method, EncodedVClock2} = try binary_to_term(EncodedVClock, [safe])
     catch error:badarg -> {encode_zlib, EncodedVClock} end,
     decode_vclock(Method, EncodedVClock2).
 
@@ -1856,7 +1856,7 @@ decode_vclock(EncodedVClock) ->
 decode_vclock(Method, VClock) ->
     case Method of
         encode_raw  -> VClock;
-        encode_zlib -> binary_to_term(zlib:unzip(VClock));
+        encode_zlib -> binary_to_term(zlib:unzip(VClock), [safe]);
         _ -> ?LOG_ERROR("Bad vclock encoding method ~p", [Method]),
                        throw(bad_vclock_encoding_method)
     end.
@@ -2449,6 +2449,16 @@ vclock_codec_test() ->
     VCs = [<<"BinVclock">>, {vclock, something, [], <<"blah">>}, vclock:fresh()],
     [ ?assertEqual({Method, VC}, {Method, decode_vclock(encode_vclock(Method, VC))})
      || VC <- VCs, Method <- [encode_raw, encode_zlib]].
+
+vclock_decode_no_new_atoms_test() ->
+    % An encoded clock may come from a client (e.g. the X-Riak-Vclock header)
+    % so decoding it must not create atoms
+    NewAtom = <<131, 100, 0, 19, "riak_object_no_atom">>,
+    Raw = <<131, 104, 2, 100, 0, 10, "encode_raw", NewAtom/binary>>,
+    ?assertError(badarg, binary_to_term(Raw, [safe])),
+    ?assertError(_, decode_vclock(Raw)),
+    ?assertError(badarg, decode_vclock(zlib:zip(NewAtom))),
+    ?assertError(badarg, binary_to_existing_atom(<<"riak_object_no_atom">>)).
 
 dotted_values_reconcile() ->
     {B, K} = {<<"b">>, <<"k">>},
