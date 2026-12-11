@@ -303,7 +303,12 @@ to_index_query(?CURRENT_2I_VERSION, Args) ->
                 undefined ->
                     {ok, Req1};
                 _ ->
-                    apply_continuation(Req1, decode_continuation(Cont))
+                    case decode_continuation(Cont) of
+                        {error, _} = Err ->
+                            Err;
+                        LastResult ->
+                            apply_continuation(Req1, LastResult)
+                    end
             end;
         {{error, _} = Err, _} ->
             Err;
@@ -500,11 +505,19 @@ make_continuation(L) ->
     base64:encode(term_to_binary(Last)).
 
 %% @doc decode a continuation received from the outside world.
--spec decode_continuation(continuation() | undefined) -> last_result() | undefined.
+%% The value is supplied by the client, so it is decoded without creating
+%% atoms, and a value that is not valid base64 or not a valid external term
+%% is returned as an error rather than raising badarg in the API process.
+-spec decode_continuation(continuation() | undefined) ->
+    last_result() | undefined | {error, {invalid_continuation, term()}}.
 decode_continuation(undefined) ->
     undefined;
 decode_continuation(Bin) ->
-    binary_to_term(base64:decode(Bin)).
+    try binary_to_term(base64:decode(Bin), [safe])
+    catch
+        error:_ ->
+            {error, {invalid_continuation, Bin}}
+    end.
 
 %% @doc add the `timeout' option tuple to the `Opts' proplist. if `Timeout' is
 %% undefined then the `app.config' property `{riak_kv, seconady_index timeout}'
@@ -744,5 +757,26 @@ parse_object_test() ->
           {<<"$key">>, <<"ignored">>}
          ])).
 -endif. % SLF_BROKEN_TEST
+
+bad_continuation_test() ->
+    Args =
+        [{field, <<"field_bin">>},
+            {start_term, <<"A">>}, {end_term, <<"Z">>}],
+    Cont = make_continuation([{<<"B">>, <<"K1">>}]),
+    ?assertMatch(
+        {ok, ?KV_INDEX_Q{start_term = <<"B">>, start_key = <<"K1">>}},
+        to_index_query([{continuation, Cont}|Args])
+    ),
+    UnknownAtom =
+        <<131, 100, 0, 18, "riak_index_no_atom">>,
+    lists:foreach(
+        fun(BadCont) ->
+            ?assertMatch(
+                {error, {invalid_continuation, BadCont}},
+                to_index_query([{continuation, BadCont}|Args])
+            )
+        end,
+        [<<>>, "not base64!", <<"g2QAA">>, base64:encode(UnknownAtom)]
+    ).
 
 -endif.
