@@ -150,7 +150,9 @@ malformed_request(RD, Ctx) ->
                     ObjectFormatRaw =
                         wrq:get_qs_value(?Q_OBJECT_FORMAT, "internal", RD),
                     case existing_atom(ObjectFormatRaw) of
-                        false ->
+                        ObjectFormat when
+                                ObjectFormat =/= internal,
+                                ObjectFormat =/= internal_aaehash ->
                             ErrorBody =
                                 io_lib:format("Format ~w not defined~n",
                                     [ObjectFormatRaw]),
@@ -425,6 +427,32 @@ json_encode_keys_test() ->
     KCEncoded =
         riak_kv_clusteraae_fsm:json_encode_results(fetch_clocks_range, KCL),
     ?assertMatch(KCL, lists:sort(malformed_keyclocklist(KCEncoded))).
+
+object_format_test() ->
+    FormatRD =
+        fun(Format) ->
+            wrq:load_dispatch_data(
+                orddict:from_list([{queuename, "q1_ttaaefs"}]),
+                [], 8098, [], ".", "q1_ttaaefs",
+                wrq:create(
+                    'GET',
+                    {1, 1},
+                    "/queuename/q1_ttaaefs?object_format=" ++ Format,
+                    mochiweb_headers:empty()
+                )
+            )
+        end,
+    Ctx = #ctx{},
+    ?assertMatch(
+        {false, _, #ctx{object_format = internal}},
+        malformed_request(FormatRD("internal"), Ctx)),
+    ?assertMatch(
+        {false, _, #ctx{object_format = internal_aaehash}},
+        malformed_request(FormatRD("internal_aaehash"), Ctx)),
+    ?assertMatch({true, _, Ctx}, malformed_request(FormatRD("ok"), Ctx)),
+    ?assertMatch(
+        {true, _, Ctx},
+        malformed_request(FormatRD("no_such_format_xxx"), Ctx)).
 
 malformed_clock_test() ->
     KCL = lists:sort(test_kcl()),
