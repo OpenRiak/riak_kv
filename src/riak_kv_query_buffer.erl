@@ -272,6 +272,10 @@ merge(
 -spec flush(buffer()) -> ok.
 flush(Buffer) ->
     do_flush(Buffer),
+    update_vnode_stats(Buffer).
+
+-spec update_vnode_stats(buffer()) -> ok.
+update_vnode_stats(Buffer) ->
     Duration = os:system_time(microsecond) - Buffer#buffer.start_time,
     ok = riak_kv_stat:update({query_vnode_time, Duration}),
     ok.
@@ -322,8 +326,16 @@ aggregate({T, TM}, {T, AggTM})
     {T, maps:merge_with(fun(_K, C, AggC) -> AggC + C end, TM, AggTM)}.
 
 -spec reply(buffer(), reply_type()|ping) -> ok.
-reply(#buffer{reply_fun = R}, Result) ->
-    R(Result).
+reply(#buffer{reply_fun = R} = Buffer, Result) ->
+    try R(Result)
+    catch
+        throw:stop_fold ->
+            % The receiver needs no more results (e.g. max_results has been
+            % reached), and the fold will end without reaching flush/1, so
+            % the vnode query stats are updated here
+            update_vnode_stats(Buffer),
+            throw(stop_fold)
+    end.
 
 
 %%%============================================================================
@@ -598,6 +610,32 @@ duplicate_term_count_tester(Type, C1, C2) ->
     {Type, KC3} = get_reply(),
     ExpMap3 = lists:map(fun(I) -> {to_term(I), C2} end, lists:seq(0, 9)),
     ?assertMatch(ExpMap3, lists:sort(maps:to_list(KC3))).
+
+stop_fold_updates_stats_test() ->
+    ok = meck:new(riak_kv_stat, [passthrough]),
+    try
+        ReplyFun = fun(_M) -> throw(stop_fold) end,
+        B = new({16, 0}, terms, ReplyFun),
+        ?assertThrow(
+            stop_fold,
+            lists:foldl(
+                fun(I, BAcc) -> add({to_term(I), to_key(I)}, BAcc) end,
+                B,
+                lists:seq(1, 17)
+            )
+        ),
+        ?assertMatch(
+            1,
+            meck:num_calls(riak_kv_stat, update, [{query_vnode_time, '_'}])
+        ),
+        ?assertThrow(stop_fold, flush(B)),
+        ?assertMatch(
+            2,
+            meck:num_calls(riak_kv_stat, update, [{query_vnode_time, '_'}])
+        )
+    after
+        meck:unload(riak_kv_stat)
+    end.
 
 get_reply() ->
     receive Reply -> Reply end.
