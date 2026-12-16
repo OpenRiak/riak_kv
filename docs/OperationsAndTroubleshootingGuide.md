@@ -471,6 +471,8 @@ There are three parts to Riak's security mechanism:
 - [Enabling Security and restricting the Source of requests](#enabling-security-and-restricting-source);
 - [Granting permissions for specific actions](#granting-permissions-for-specific-actions).
 
+Also configurable are [API Block Lists](#api-block-lists) - a low-configuration alternative to provide feature restrictions without enabling Riak security.
+
 ### TLS Enablement
 
 In Riak 3.4, support is provided for TLS 1.2 only.
@@ -586,6 +588,30 @@ For all other API endpoints, only `source` protection is applied.
 > With the PB API, authentication is provided at the start of a connection, and grants are assessed and cached for that connection to be used against each request.  On the HTTP API, each request on a connection is authenticated and has grant checks made independently on a per-request basis.
 
 Further information on the granting of permissions can be found in the [legacy documentation](https://docs.riak.com/riak/kv/latest/using/security/basics/index.html).
+
+### API Block Lists
+{: .d-inline-block }
+
+Available from Riak 3.4.2
+{: .label .label-purple }
+
+A block list can be added, which will limit the scope of functions available via both the HTTP and PB API if, and only if, [Riak security](#enabling-riak-security) is not enabled.  By default only the `mapreduce` feature is disabled via the API Block list.
+
+The API block list is configured via `riak.conf` as a comma-separated list e.g.:
+
+- `api_block_list = mapreduce, list`
+
+The four API functions which may be blocked are:
+
+- `mapreduce` (blocked by default) - an [API for querying data with Erlang Map and Reduce functions](./OtherAPI.md#the-mapreduce-api);
+- `list` - blocks use of [list keys or list buckets](./OtherAPI.md#the-list-api);
+- `index` - blocks use of legacy index queries as well as use of the [Query API](./QueryAPI.md#riak-kv---query-api);
+- `aaefold` - blocks use of [aaefold](./OtherAPI.md#aae-fold-api), will also prevent use of [replication reconciliation](./ReplicationGuide.md#riak-kv---replication-and-reconciliation) to this node.
+
+(: .warning )
+> If Riak security is enabled, the block list will be ignored.  The block list is a low-configuration alternative to Riak security.
+>
+> The application of the block-list is independent per-node, all nodes must be configured with the block list for the block to be effective.
 
 ## Garbage Collection - Reap, Erase and Scheduled Compaction
 

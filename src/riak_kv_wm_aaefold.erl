@@ -185,11 +185,20 @@ is_authorized(ReqData, Ctx) ->
         true ->
             {true, ReqData, Ctx};
         false ->
-            case riak_api_web_security:is_authorized(ReqData) of
+            case riak_api_web_security:is_authorized(ReqData, ?MODULE) of
                 false ->
                     {"Basic realm=\"Riak\"", ReqData, Ctx};
                 {true, SecContext} ->
                     {true, ReqData, Ctx#ctx{security=SecContext}};
+                blocked ->
+                    {
+                        {halt, 403},
+                        wrq:append_to_resp_body(
+                            <<"Request blocked on this API">>,
+                            ReqData
+                        ),
+                        Ctx
+                    };
                 insecure ->
                     {
                         {halt, 426},
