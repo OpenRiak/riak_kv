@@ -230,14 +230,15 @@ get_ctype(MD,V) ->
 encode_value(V) when is_binary(V) ->
     V;
 encode_value(V) ->
+    % Previously a value may have been converted to an erlang term, so
+    % continue to convert back to binary.  Future additions using the erlang
+    % content-type header will not be converted on PUT.
     term_to_binary(V).
 
--spec accept_value(string(), binary()) -> term().
+-spec accept_value(string(), binary()) -> binary().
 %% @doc Accept the object value as a binary - content type can be used
 %%      to decode
-accept_value("application/x-erlang-binary",V) ->
-    binary_to_term(V);
-accept_value(_Ctype, V) ->
+accept_value(_Ctype, V) when is_binary(V) ->
     V.
 
 any_to_list(V) when is_list(V) ->
