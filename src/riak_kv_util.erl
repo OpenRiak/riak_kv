@@ -55,7 +55,14 @@
         shuffle_list/1,
         kv_ready/0,
         ngr_initial_timeout/0,
-        sys_monitor_count/0
+        sys_monitor_count/0,
+        safe_decode/1,
+        safe_decode/2,
+        safe_unzip/1,
+        safe_unzip/2,
+        check_integer/1,
+        check_atom/1,
+        check_pid/1
     ]).
 -export([report_hashtree_tokens/0, reset_hashtree_tokens/2]).
 -export([reset_aae_key_filter/0]).
@@ -607,6 +614,109 @@ shuffle_list(L) ->
     lists:map(fun({_R, X0}) -> X0 end,
         lists:keysort(1, lists:map(fun(X) -> {rand:uniform(), X} end, L))).
 
+-spec safe_decode(binary()) -> term() | {error, too_large}.
+safe_decode(Bin) ->
+    safe_decode(
+        Bin,
+        max_term_size()
+    ).
+
+-spec safe_decode(binary(), pos_integer()|infinity) -> term() | {error, too_large}.
+safe_decode(
+    <<131:8/integer, 80:8/integer, Size:32/integer, _Rest/binary>>,
+    MTS
+) when (Size - 1) > MTS ->
+    % The compressed size contains the 1-byte type tag but not the 131 ETF tag
+    % So only 1 byte of header to ignore
+    {error, too_large};
+safe_decode(Bin, MTS) when (byte_size(Bin) - 2) > MTS ->
+    % There is a 2-byte header in the ETF to ignore
+    {error, too_large};
+safe_decode(Bin, _MTS) ->
+    binary_to_term(Bin, [safe]).
+
+-spec safe_unzip(binary()) -> binary() | {error, too_large}.
+safe_unzip(Compressed) ->
+    safe_unzip(Compressed, max_term_size()).
+
+safe_unzip(Compressed, MaxTermSize) ->
+    Z = zlib:open(),
+    try
+        zlib:inflateInit(Z, -15),
+        %% Trick to use negative WindowBits explained in
+        %% https://www.erlang.org/doc/apps/erts/zlib.html#inflateInit/2
+        %% zlib.erl uses -15 for unzip
+        inflate_loop(Z, <<>>, zlib:safeInflate(Z, Compressed), MaxTermSize)
+    after
+        zlib:close(Z)
+    end.
+
+inflate_loop(Z, AccBin, {ContOrFinish, Output}, MTS) ->
+    OutBin = iolist_to_binary(Output),
+    case {byte_size(OutBin), ContOrFinish} of
+        {NSS, _} when NSS > MTS ->
+            {error, too_large};
+        {NSS, continue} ->
+            inflate_loop(
+                Z,
+                <<AccBin/binary, OutBin/binary>>,
+                zlib:safeInflate(Z, []),
+                MTS - NSS
+            );
+        {_NSS, finished} ->
+            zlib:inflateEnd(Z),
+            <<AccBin/binary, OutBin/binary>>
+    end.
+
+%% @doc return the remainder of a binary if the next part of the binary is a
+%% term_to_binary/1 encoded integer
+-spec check_integer(binary()) -> binary().
+check_integer(<<97:8/integer, _I:8/integer, Rest/binary>>) ->
+    Rest;
+check_integer(<<98:8/integer, _I:32/integer, Rest/binary>>) ->
+    Rest;
+check_integer(
+    <<110:8/integer, L:8/integer, _S:8/integer, _I:L/binary, Rest/binary>>
+) ->
+    Rest;
+check_integer(
+    <<111:8/integer, L:32/integer, _S:8/integer, _I:L/binary, Rest/binary>>
+) ->
+    Rest.
+
+-spec check_atom(binary()) -> {true, binary()} | false.
+check_atom(<<119:8/integer, L:8/integer, _AN:L/binary, Rem/binary>>) ->
+    {true, Rem};
+check_atom(<<118:8/integer, L:16/integer, _AN:L/binary, Rem/binary>>) ->
+    {true, Rem};
+check_atom(<<115:8/integer, L:8/integer, _AN:L/binary, Rem/binary>>) ->
+    {true, Rem};
+check_atom(<<100:8/integer, L:16/integer, _AN:L/binary, Rem/binary>>) ->
+    {true, Rem};
+check_atom(_) ->
+    false.
+
+-spec check_pid(binary()) -> {true, binary()} | false.
+check_pid(<<88:8/integer, Rem/binary>>) ->
+    case check_atom(Rem) of
+        {true, <<_PID:12/binary, NextRem/binary>>} ->
+            {true, NextRem};
+        _ ->
+            false
+    end;
+check_pid(<<103:8/integer, Rem/binary>>) ->
+    case check_atom(Rem) of
+        {true, <<_PID:9/binary, NextRem/binary>>} ->
+            {true, NextRem};
+        _ ->
+            false
+    end;
+check_pid(_) ->
+    false.
+
+-spec max_term_size() -> pos_integer().
+max_term_size() ->
+    application:get_env(riak_kv, max_term_size, 10 * 1024 * 1024).
 
 %% ===================================================================
 %% Troubleshooting functions
@@ -809,7 +919,6 @@ sys_monitor_count() ->
         0, processes()
     ).
 
-
 %% ===================================================================
 %% EUnit tests
 %% ===================================================================
@@ -841,5 +950,97 @@ make_vtag_test() ->
     crypto:start(),
     ?assertNot(make_vtag(os:timestamp()) =:=
                make_vtag(os:timestamp())).
+
+
+test_terms() ->
+    TinyTerm = [{a, 1}],
+    SmallTerm =
+        lists:map(
+            fun(I) -> {I, I, I, I, I, I, I, I, I, I} end,
+            lists:seq(1, 16)
+        ),
+    BigTerm =
+        lists:map(
+            fun(I) -> {I, I, I, I, I, I, I, I, I, I} end,
+            lists:seq(1, 64 * 1024)
+        ),
+    {TinyTerm, SmallTerm, BigTerm}.
+
+decode_test() ->
+    {_TinyTerm, _SmallTerm, BigTerm} = test_terms(),
+    BigBin = term_to_binary(BigTerm),
+    BigBinC = term_to_binary(BigTerm, [compressed]),
+    BigBinSize = byte_size(BigBin) - 2, % Size without 2 byte header
+    <<131:8/integer, 80:8/integer, CompressedSize:32/integer, _Rest/binary>>
+        = BigBinC,
+    ?assertMatch(BigBinSize, CompressedSize - 1),
+    ?assertMatch({error, too_large}, safe_decode(BigBin, BigBinSize - 1)),
+    ?assertMatch({error, too_large}, safe_decode(BigBinC, BigBinSize - 1)),
+    ?assertMatch(BigTerm, safe_decode(BigBin, BigBinSize)),
+    ?assertMatch(BigTerm, safe_decode(BigBinC, BigBinSize)),
+    ?assertMatch(BigTerm, safe_decode(BigBin, infinity)),
+    ?assertMatch(BigTerm, safe_decode(BigBinC, infinity)).
+
+unzip_test() ->
+    {TinyTerm, SmallTerm, BigTerm} = test_terms(),
+    BigBin = term_to_binary(BigTerm),
+    TinyBinZ = zlib:zip(term_to_binary(TinyTerm)),
+    SmallBinZ = zlib:zip(term_to_binary(SmallTerm)),
+    BigBinZ = zlib:zip(BigBin),
+    BigSize = byte_size(BigBin),
+
+    % Test corrupted input
+    ?assertException(
+        error,
+        data_error,
+        safe_unzip(<<0:8/integer, SmallBinZ/binary>>, BigSize)
+    ),
+    % Test valid inputs
+    TinyTerm = binary_to_term(safe_unzip(TinyBinZ, BigSize)),
+    SmallTerm = binary_to_term(safe_unzip(SmallBinZ, BigSize)),
+    BigTerm = binary_to_term(safe_unzip(BigBinZ, BigSize)),
+    % Test uncompressed data over-sized
+    {error, too_large} = safe_unzip(BigBinZ, BigSize - 1).
+
+unzip_timing_test() ->
+    MidTerm =
+        lists:map(
+            fun(I) -> {I, I, I, I, I, I, I, I, I, I} end,
+            lists:seq(1, 64)
+        ),
+    MidBin = zlib:zip(term_to_binary(MidTerm)),
+    io:format(
+        user,
+        "~nStarting memory stats ~0p~n",
+        [lists:keyfind(total, 1, erlang:memory())]
+    ),
+    {T2, _} =
+        timer:tc(
+            fun() ->
+                lists:foreach(
+                    fun(_I) -> zlib:unzip(MidBin) end,
+                    lists:seq(1, 10000)
+                )
+            end
+        ),
+    io:format(
+        user,
+        "Timing for 10000 zlib unzips ~w ~0p~n~n",
+        [T2, lists:keyfind(total, 1, erlang:memory())]
+    ),
+    {T1, _} =
+        timer:tc(
+            fun() ->
+                lists:foreach(
+                    fun(_I) -> safe_unzip(MidBin, 1024 * 1024) end,
+                    lists:seq(1, 10000)
+                )
+            end
+        ),
+    io:format(
+        user,
+        "Timing for 10000 safe unzips ~w ~0p~n", 
+        [T1, lists:keyfind(total, 1, erlang:memory())]
+    ).
 
 -endif.
