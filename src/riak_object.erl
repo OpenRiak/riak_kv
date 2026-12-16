@@ -102,7 +102,7 @@
 -export([key/1, get_metadata/1, get_metadatas/1, get_values/1, get_value/1, get_dotted_values/1]).
 -export([hash/1, hash/2, hash/4, approximate_size/2, proxy_size/1]).
 -export([vclock_encoding_method/0, vclock/1, vclock_header/1, encode_vclock/1, decode_vclock/1]).
--export([encode_vclock/2, decode_vclock/2]).
+-export([encode_vclock/2]).
 -export([update/5, update_value/2, update_metadata/2, bucket/1, bucket_only/1, type/1, value_count/1]).
 -export([get_update_metadata/1, get_update_value/1, get_contents/1]).
 -export([merge/2, apply_updates/1, syntactic_merge/2]).
@@ -1841,25 +1841,128 @@ encode_vclock(Method, VClock) ->
 embed_encoding_method(Method, EncodedVClock) ->
     term_to_binary({ Method, EncodedVClock }).
 
--spec decode_vclock(binary()) -> vclock:vclock().
-decode_vclock(EncodedVClock) ->
-    % For later versions, we expect to simply read the embedded encoding
-    % so switching will not be a problem. But upgrading from first version
-    % without embedded encoding is handled by the try/catch. We should be
-    % able to remove that expensive part a couple of releases after 1.4
-    {Method, EncodedVClock2} = try binary_to_term(EncodedVClock)
-    catch error:badarg -> {encode_zlib, EncodedVClock} end,
-    decode_vclock(Method, EncodedVClock2).
+-spec decode_vclock(binary()|{binary(), binary()}) -> vclock:vclock().
+decode_vclock(
+    <<
+    131:8/integer, 104:8/integer, 2:8/integer,
+    Tag:8/integer, NL:8/integer, Name:NL/binary,
+    EncodedClock/binary
+    >>
+) when Tag =:= 119; Tag =:= 115 ->
+    decode_vclock({Name, EncodedClock});
+decode_vclock(
+    <<
+    131:8/integer, 104:8/integer, 2:8/integer,
+    Tag:8/integer, NL:16/integer, Name:NL/binary,
+    EncodedClock/binary
+    >>
+) when Tag =:= 118; Tag =:= 100 ->
+    decode_vclock({Name, EncodedClock});
+decode_vclock(ZlibVClock) when is_binary(ZlibVClock) ->
+    decode_vclock(<<"encode_zlib">>, ZlibVClock);
+decode_vclock({Name, EncodedClock})
+        when is_binary(Name), is_binary(EncodedClock) ->
+    case Name of 
+        <<"encode_raw">> ->
+            % Encoded raw so needs to be re-fronted with ETF flag stripped in
+            % the Name extraction
+            decode_vclock(Name, <<131:8, EncodedClock/binary>>);
+        UnexpectedName ->
+            % This is not expected, even with zlib (but unit tested with zlib)
+            case EncodedClock of
+                <<109:8/integer, CL:32/integer, BinClock:CL/binary>> ->
+                    % Strip ETF binary wrapping
+                    decode_vclock(UnexpectedName, BinClock);
+                EncodedClock ->
+                    decode_vclock(UnexpectedName, EncodedClock)
+            end
+    end.
 
 %% Decode a vclock against our capability settings:
--spec decode_vclock(atom(), VClock :: term()) -> vclock:vclock().
-decode_vclock(Method, VClock) ->
-    case Method of
-        encode_raw  -> VClock;
-        encode_zlib -> binary_to_term(zlib:unzip(VClock));
-        _ -> ?LOG_ERROR("Bad vclock encoding method ~p", [Method]),
-                       throw(bad_vclock_encoding_method)
-    end.
+-spec decode_vclock(binary(), binary()) -> vclock:vclock().
+decode_vclock(<<"encode_raw">>, EncodedClock) ->
+    decode_binary_clock(EncodedClock);
+decode_vclock(<<"encode_zlib">>, ZippedVClock) ->
+    case riak_kv_util:safe_unzip(ZippedVClock) of
+        VCBin when is_binary(VCBin) ->
+            decode_binary_clock(VCBin);
+        {error, too_large} ->
+            throw(bad_vclock_encoding_zipsize)
+    end;
+decode_vclock(UnexpectedMethod, _VClock) ->
+    ?LOG_ERROR("Bad vclock encoding method ~p", [UnexpectedMethod]),
+    throw(bad_vclock_encoding_method).
+
+-spec decode_binary_clock(binary()) -> vclock:vclock().
+decode_binary_clock(
+    <<131:8/integer, 108:8/integer, L:32/integer, Rest/binary>>
+        = EncodedClock
+) ->
+    try
+        if L < 1024 ->
+            ok = check_binary_dots(Rest, L)
+        end,
+        riak_kv_util:safe_decode(EncodedClock)
+    catch
+        _:Error ->
+            MaybeUnsafeOK =
+                application:get_env(
+                    riak_kv,
+                    unsafe_vclock_decoding,
+                    false
+                ),
+            case MaybeUnsafeOK of
+                true ->
+                    ?LOG_WARNING("Decoding vector clock despite ~0p", [Error]),
+                    riak_kv_util:safe_decode(EncodedClock, infinity);
+                false ->
+                    ?LOG_ERROR(
+                        "Validation error in vclock ~0p "
+                        "to allow set accept_unsafe_encoding",
+                        [Error]
+                    ),
+                    throw(bad_vclock_encoding_validation)
+            end
+    end;
+decode_binary_clock(<<131:8/integer, 106:8/integer>>) ->
+    [].
+
+check_binary_dots(<<106:8/integer>>, 0) ->
+    % NIL The representation for an empty list, that is, the Erlang syntax [].
+    ok;
+check_binary_dots(_Rem, ExpCnt) when ExpCnt < 0 ->
+    throw(bad_vclock_encoding_length);
+check_binary_dots(
+    <<
+    104:8/integer, 2:8/integer,
+    109:8/integer, L:32/integer, _Node:L/binary, Rest/binary
+    >>,
+    ExpCnt
+) ->
+    RemDots = check_counter_tuple(Rest),
+    check_binary_dots(RemDots, ExpCnt - 1);
+check_binary_dots(
+    <<
+    104:8/integer, 2:8/integer,
+    107:8/integer, L:16/integer, _Str:L/binary, Rest/binary
+    >>,
+    ExpCnt
+) ->
+    RemDots = check_counter_tuple(Rest),
+    check_binary_dots(RemDots, ExpCnt - 1);
+check_binary_dots(<<104:8/integer, 2:8/integer, Rest/binary>>, ExpCnt) ->
+    {true, Rest0} = riak_kv_util:check_atom(Rest),
+    RemDots = check_counter_tuple(Rest0),
+    check_binary_dots(RemDots, ExpCnt - 1).
+
+check_counter_tuple(
+    <<
+    104:8/integer, 2:8/integer, DoubleIntAndRest/binary
+    >>
+) ->
+    TSAndRest = riak_kv_util:check_integer(DoubleIntAndRest),
+    Rest = riak_kv_util:check_integer(TSAndRest),
+    Rest.
 
 %% @doc Need to hash the object, so that when a final_delete is processed
 %% it can be compared against the current object state to ensure that the
@@ -2182,9 +2285,44 @@ bucket_prop_needers_test_() ->
         {"Test Summary Bin Extract", fun summary_binary_extract/0},
         {"Next Gen Repl Encode/Decode", fun nextgenrepl/0},
         {"Simple Head/Get merge", fun simple_merge_head_and_get/0},
-        {"Confirm new actor epoch does not advance LMD", fun new_actor_epoch_lmd/0}
+        {
+            "Confirm new actor epoch does not advance LMD",
+            fun new_actor_epoch_lmd/0
+        },
+        {
+            "Confirm bad vector clock decode handled by switch",
+            fun long_vector_clock_encode/0
+        }
     ]
     }.
+
+long_vector_clock_encode() ->
+    ok = application:set_env(riak_kv, unsafe_vclock_decoding, true),
+    Now = vclock:timestamp(),
+    VC1 = 
+        lists:map(
+            fun(I) ->
+                {
+                    crypto:strong_rand_bytes(8),
+                    {I, Now + I}
+                }
+            end,
+            lists:seq(1, 1025)
+        ),
+    VC2 = [{<<"CounterOnly">>, 20}],
+    VC1R = term_to_binary({encode_raw, VC1}),
+    VC1Z = zlib:zip(term_to_binary(VC1)),
+    VC2R = term_to_binary({encode_raw, VC2}),
+    VC2Z = zlib:zip(term_to_binary(VC2)),
+    ?assertMatch(VC1, decode_vclock(VC1R)),
+    ?assertMatch(VC1, decode_vclock(VC1Z)),
+    ?assertMatch(VC2, decode_vclock(VC2R)),
+    ?assertMatch(VC2, decode_vclock(VC2Z)),
+    ok = application:set_env(riak_kv, unsafe_vclock_decoding, false),
+    ?assertException(throw, bad_vclock_encoding_validation, decode_vclock(VC1R)),
+    ?assertException(throw, bad_vclock_encoding_validation, decode_vclock(VC1Z)),
+    ?assertException(throw, bad_vclock_encoding_validation, decode_vclock(VC2R)),
+    ?assertException(throw, bad_vclock_encoding_validation, decode_vclock(VC2Z)).
 
 new_actor_epoch_lmd() ->
     {_O,O2} = update_test(),
@@ -2446,9 +2584,104 @@ determinstic_most_recent_test() ->
                                             {<<"b">>, TNow, Deleted})).
 
 vclock_codec_test() ->
-    VCs = [<<"BinVclock">>, {vclock, something, [], <<"blah">>}, vclock:fresh()],
+    VCs =
+        [
+            [{<<"BinVclock">>, {1, 100}}],
+            [{vclock, {1 bsl 40, 1 bsl 80}}],
+            [{"StrClockID", {10, -100}}],
+            vclock:fresh()
+        ],
     [ ?assertEqual({Method, VC}, {Method, decode_vclock(encode_vclock(Method, VC))})
      || VC <- VCs, Method <- [encode_raw, encode_zlib]].
+
+vclock_codec2_test() ->
+    VC = [{a, {1, 1000}}, {b, {1, 1000}}, {c, {1, 1000}}],
+    VCZ = zlib:zip(term_to_binary(VC)),
+    VCR = term_to_binary({encode_raw, VC}),
+    VCWeird = term_to_binary({encode_zlib, VCZ}),
+    ?assertMatch(VC, decode_vclock(VCR)),
+    ?assertMatch(VC, decode_vclock(VCZ)),
+    ?assertMatch(VC, decode_vclock(VCWeird)).
+
+vclock_badcodec_test() ->
+    VC = [{a, {1, 1000}}, {b, {1, 1000}}, {c, {1, 1000}}],
+    VCBM = term_to_binary({encode_wrong, VC}),
+    VCBE = term_to_binary(VC),
+    ?assertException(throw, bad_vclock_encoding_method, decode_vclock(VCBM)),
+    ?assertException(error, data_error, decode_vclock(VCBE)).
+
+xtended_vclock_test() ->
+    VC1 =
+        [
+            {<<"N1">>, {1, -400}},
+            {<<"N2">>, {1 bsl 40, 1 bsl 10}},
+            {"N3", {-(1 bsl 40), -(1 bsl 10)}},
+            {n, {0, 0}}
+        ],
+    ?assertMatch(VC1, decode_vclock(encode_vclock(encode_zlib, VC1))).
+
+vclock_decode_speed_test() ->
+    vclock_decode_speed_tester(10),
+    vclock_decode_speed_tester(20),
+    vclock_decode_speed_tester(30),
+    vclock_decode_speed_tester(50),
+    vclock_decode_speed_tester(80).
+
+vclock_decode_speed_tester(ClockSize) ->
+    TS = vclock:timestamp(),
+    SampleVC100 =
+        lists:map(
+            fun(I) ->
+                {crypto:strong_rand_bytes(16), {I, TS + I}}
+            end,
+            lists:seq(1, ClockSize)
+        ),
+    TestList = lists:map(fun(_I) -> term_to_binary(SampleVC100) end, lists:seq(1, 1000)),
+    {LegacyDecodeTime, LegacyDecodedClocks} =
+        timer:tc(
+            fun() ->
+                lists:map(fun(VC) -> binary_to_term(VC, [safe]) end, TestList)
+            end
+        ),
+    {NewDecodeTime, NewDecodedClocks} =
+        timer:tc(
+            fun() ->
+                lists:map(fun(VC) -> decode_binary_clock(VC) end, TestList)
+            end
+        ),
+    io:format(
+        user,
+        "LegacyDecodeTime ~w NewDecodeTime ~w for 1000 clocks with size ~w~n",
+        [LegacyDecodeTime, NewDecodeTime, ClockSize]
+    ),
+    ?assertMatch(LegacyDecodedClocks, NewDecodedClocks).
+
+vclock_size_test_() ->
+    {timeout, 60, fun vclock_size_tester/0}.
+
+vclock_size_tester() ->
+    BigClock = lists:map(fun(I) -> {I, I} end, lists:seq(1, 1024 * 1024)),
+    VCBCL = term_to_binary({encode_raw, BigClock}),
+    VCBCC = zlib:zip(term_to_binary(BigClock)),
+    ?assertException(throw, bad_vclock_encoding_validation, decode_vclock(VCBCL)),
+    ?assertException(throw, bad_vclock_encoding_zipsize, decode_vclock(VCBCC)).
+
+vclock_atom_encoding_test_() ->
+    VC = [{vclock, {1, 100}}],
+    [
+        {lists:flatten(io_lib:format("ETF minor version ~p (~p)", [Minor, Method])),
+            fun() ->
+                Encoded =
+                    case Method of
+                        encode_raw ->
+                            term_to_binary({encode_raw, VC}, [{minor_version, Minor}]);
+                        encode_zlib ->
+                            zlib:zip(term_to_binary(VC, [{minor_version, Minor}]))
+                    end,
+                ?assertEqual(VC, decode_vclock(Encoded))
+            end}
+        || Minor <- [0, 1, 2], Method <- [encode_raw, encode_zlib]
+    ].
 
 dotted_values_reconcile() ->
     {B, K} = {<<"b">>, <<"k">>},

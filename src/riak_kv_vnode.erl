@@ -4544,10 +4544,10 @@ object_info({Bucket, _Key}=BKey) ->
 handoff_data_encoding_method() ->
     ?CAP_HANDOFF_DATA_ENCODING.
 
-%% Decode a binary object. Assumes data is in new format, legacy no longer 
-%% format supported
+%% Decode a binary object. Assumes data is in new format, legacy format no
+%% longer supported
 decode_binary_object(BinaryObject) ->
-    {encode_raw, BinObj} = binary_to_term(BinaryObject),
+    {encode_raw, BinObj} = riak_kv_util:safe_decode(BinaryObject, infinity),
     {B, K, Val} = BinObj,
     BKey = {B, K},
     {BKey, Val}.
