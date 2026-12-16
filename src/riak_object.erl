@@ -1841,18 +1841,27 @@ encode_vclock(Method, VClock) ->
 embed_encoding_method(Method, EncodedVClock) ->
     term_to_binary({ Method, EncodedVClock }).
 
--spec decode_vclock(binary()) -> vclock:vclock().
+-spec decode_vclock(binary()|{binary(), binary()}) -> vclock:vclock().
 decode_vclock(
     <<
     131:8/integer, 104:8/integer, 2:8/integer,
-    119:8/integer, NL:8/integer, Name:NL/binary,
+    Tag:8/integer, NL:8/integer, Name:NL/binary,
     EncodedClock/binary
     >>
-) ->
-    % <<131,119,10,101,110,99,111,100,101,95,114,97,119>> =
-    % term_to_binary(encode_raw)
-    % As of OTP 20 all atoms use type 119 not 100 - no need to support older
-    % mixed clusters so only 119 encoding of atom supported
+) when Tag =:= 119; Tag =:= 115 ->
+    decode_vclock({Name, EncodedClock});
+decode_vclock(
+    <<
+    131:8/integer, 104:8/integer, 2:8/integer,
+    Tag:8/integer, NL:16/integer, Name:NL/binary,
+    EncodedClock/binary
+    >>
+) when Tag =:= 118; Tag =:= 100 ->
+    decode_vclock({Name, EncodedClock});
+decode_vclock(ZlibVClock) when is_binary(ZlibVClock) ->
+    decode_vclock(<<"encode_zlib">>, ZlibVClock);
+decode_vclock({Name, EncodedClock})
+        when is_binary(Name), is_binary(EncodedClock) ->
     case Name of 
         <<"encode_raw">> ->
             % Encoded raw so needs to be re-fronted with ETF flag stripped in
@@ -1867,9 +1876,7 @@ decode_vclock(
                 EncodedClock ->
                     decode_vclock(UnexpectedName, EncodedClock)
             end
-    end;
-decode_vclock(ZlibVClock) when is_binary(ZlibVClock) ->
-    decode_vclock(<<"encode_zlib">>, ZlibVClock).
+    end.
 
 %% Decode a vclock against our capability settings:
 -spec decode_vclock(binary(), binary()) -> vclock:vclock().
@@ -1937,29 +1944,15 @@ check_binary_dots(
 check_binary_dots(
     <<
     104:8/integer, 2:8/integer,
-    118:8/integer, L:16/integer, _AtmNm:L/binary, Rest/binary
-    >>,
-    ExpCnt
-) ->
-    RemDots = check_counter_tuple(Rest),
-    check_binary_dots(RemDots, ExpCnt - 1);
-check_binary_dots(
-    <<
-    104:8/integer, 2:8/integer,
-    119:8/integer, L:8/integer, _AtmNm:L/binary, Rest/binary
-    >>,
-    ExpCnt
-) ->
-    RemDots = check_counter_tuple(Rest),
-    check_binary_dots(RemDots, ExpCnt - 1);
-check_binary_dots(
-    <<
-    104:8/integer, 2:8/integer,
     107:8/integer, L:16/integer, _Str:L/binary, Rest/binary
     >>,
     ExpCnt
 ) ->
     RemDots = check_counter_tuple(Rest),
+    check_binary_dots(RemDots, ExpCnt - 1);
+check_binary_dots(<<104:8/integer, 2:8/integer, Rest/binary>>, ExpCnt) ->
+    {true, Rest0} = riak_kv_util:check_atom(Rest),
+    RemDots = check_counter_tuple(Rest0),
     check_binary_dots(RemDots, ExpCnt - 1).
 
 check_counter_tuple(
@@ -2672,6 +2665,23 @@ vclock_size_tester() ->
     VCBCC = zlib:zip(term_to_binary(BigClock)),
     ?assertException(throw, bad_vclock_encoding_validation, decode_vclock(VCBCL)),
     ?assertException(throw, bad_vclock_encoding_zipsize, decode_vclock(VCBCC)).
+
+vclock_atom_encoding_test_() ->
+    VC = [{vclock, {1, 100}}],
+    [
+        {lists:flatten(io_lib:format("ETF minor version ~p (~p)", [Minor, Method])),
+            fun() ->
+                Encoded =
+                    case Method of
+                        encode_raw ->
+                            term_to_binary({encode_raw, VC}, [{minor_version, Minor}]);
+                        encode_zlib ->
+                            zlib:zip(term_to_binary(VC, [{minor_version, Minor}]))
+                    end,
+                ?assertEqual(VC, decode_vclock(Encoded))
+            end}
+        || Minor <- [0, 1, 2], Method <- [encode_raw, encode_zlib]
+    ].
 
 dotted_values_reconcile() ->
     {B, K} = {<<"b">>, <<"k">>},
