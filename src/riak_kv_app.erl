@@ -238,6 +238,11 @@ start(_Type, _StartArgs) ->
 
             ++ WorkerPools),
 
+            ok = 
+                apply_block_list(
+                    application:get_env(riak_kv, api_block_list, [])
+                ),
+
             ok = riak_api_pb_service:register(?SERVICES),
 
             ok = riak_kv_cli_registry:register_cli(),
@@ -398,3 +403,46 @@ get_object_format_modes() ->
         v0 -> [v0,v1];
         v1 -> [v1,v0]
     end.
+
+-type blockable_services() :: mapreduce | list | index | aaefold.
+
+-spec apply_block_list(list(blockable_services())) -> ok.
+apply_block_list(ServicesToBlock) ->
+    {PBServices, HTTPServices} =
+        build_service_block_lists(ServicesToBlock, [], []),
+    ok = riak_api_pb_service:block(PBServices),
+    ok = riak_api_web_security:block(HTTPServices),
+    ok.
+
+-spec build_service_block_lists(
+    list(blockable_services()),
+    list(module()),
+    list(module())
+) -> 
+    {list(module()), list(module())}.
+build_service_block_lists([], PBServices, HTTPServices) ->
+    {PBServices, HTTPServices};
+build_service_block_lists([mapreduce|Rest], PB, HTTP) ->
+    build_service_block_lists(
+        Rest,
+        [riak_kv_pb_mapred|PB],
+        [riak_kv_wm_mapred|HTTP]
+    );
+build_service_block_lists([list|Rest], PB, HTTP) ->
+    build_service_block_lists(
+        Rest,
+        [riak_kv_pb_bucket|PB],
+        [riak_kv_wm_buckets, riak_kv_wm_keylist] ++ HTTP
+    );
+build_service_block_lists([index|Rest], PB, HTTP) ->
+    build_service_block_lists(
+        Rest,
+        [riak_kv_pb_index|PB],
+        [riak_kv_wm_index, riak_kv_wm_query] ++ HTTP
+    );
+build_service_block_lists([aaefold|Rest], PB, HTTP) ->
+    build_service_block_lists(
+        Rest,
+        [riak_kv_pb_aaefold|PB],
+        [riak_kv_wm_aaefold|HTTP]
+    ).

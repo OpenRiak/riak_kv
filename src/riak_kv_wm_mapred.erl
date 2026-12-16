@@ -41,11 +41,20 @@ init(_) ->
     {ok, #state{}}.
 
 is_authorized(ReqData, State) ->
-    case riak_api_web_security:is_authorized(ReqData) of
+    case riak_api_web_security:is_authorized(ReqData, ?MODULE) of
         false ->
             {"Basic realm=\"Riak\"", ReqData, State};
         {true, SecContext} ->
             {true, ReqData, State#state{security=SecContext}};
+        blocked ->
+            {
+                {halt, 403},
+                wrq:append_to_resp_body(
+                    <<"Request blocked on this API">>,
+                    ReqData
+                ),
+                State
+            };
         insecure ->
             %% XXX 301 may be more appropriate here, but since the http and
             %% https port are different and configurable, it is hard to figure
