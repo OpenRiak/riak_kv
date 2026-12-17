@@ -2920,9 +2920,9 @@ handle_handoff_data(BinObj, State) ->
             {error, PutReason, State2} ->
                 {reply, {error, PutReason}, State2}
         end
-    catch Error:Reason2 ->
+    catch Error:Reason ->
         ?LOG_WARNING(
-            "Unreadable object discarded in handoff: ~p:~p", [Error, Reason2]),
+            "Unreadable object discarded in handoff: ~p:~p", [Error, Reason]),
             {reply, ok, State}
     end.
 
@@ -5264,13 +5264,7 @@ always_v1_test() ->
     ?assertEqual(v1, ObjFmt).
 
 decode_v0_handoff_test() ->
-    BadTuple =
-        << 
-            131:8/integer, 104:8/integer, 2:8/integer,
-            119:8/integer, 24:8/integer,
-            "some_unprobablename_1919",
-            109:8/integer, 1:32/integer, 0:8/integer
-        >>,
+    BadTuple = riak_object:bad_tuple(),
     BadObj = term_to_binary({encode_raw, {<<"B">>, <<"K">>, BadTuple}}),
     S = #state{},
     % We don't learn much here -

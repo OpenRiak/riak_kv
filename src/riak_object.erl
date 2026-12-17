@@ -25,6 +25,7 @@
 -module(riak_object).
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
+-export([bad_tuple/0]).
 -endif.
 -include("riak_kv_wm_raw.hrl").
 -include("riak_object.hrl").
@@ -2663,13 +2664,7 @@ vclock_decode_speed_tester(ClockSize) ->
     ?assertMatch(LegacyDecodedClocks, NewDecodedClocks).
 
 bad_v0_object_test() ->
-    BadTuple =
-        << 
-            131:8/integer, 104:8/integer, 2:8/integer,
-            119:8/integer, 24:8/integer,
-            "some_unprobablename_1919",
-            109:8/integer, 1:32/integer, 0:8/integer
-        >>,
+    BadTuple = bad_tuple(),
     ?assertException(
         error,
         badarg,
@@ -2775,8 +2770,6 @@ nextgenrepl() ->
         nextgenrepl_decode(
             nextgenrepl_encode(repl_v1, {reap, {B, K, ACZ, LMD}}, true)),
     ?assertEqual(ACZ, ACZ1).
-
-
 
 
 verify_contents([], []) ->
@@ -2971,5 +2964,13 @@ trim_values(<<ValueLen:32/integer, _ValueBin:ValueLen/binary,
     trim_values(Rest,
                 <<AccBin/binary,
                     0:32/integer, MetaLen:32/integer, MetaBin/binary>>).
+
+bad_tuple() ->
+    << 
+        131:8/integer, 104:8/integer, 2:8/integer,
+        119:8/integer, 24:8/integer,
+        "some_unprobablename_1919",
+        109:8/integer, 1:32/integer, 0:8/integer
+    >>.
 
 -endif.
