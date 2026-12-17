@@ -2911,15 +2911,18 @@ handle_handoff_data(BinObj, State) ->
         {BKey, Val} = decode_binary_object(BinObj),
         {B, K} = BKey,
         case do_handoff_put(
-                BKey, riak_object:from_binary(B, K, Val), State) of
+            BKey,
+            riak_object:from_binary(B, K, Val),
+            State
+        ) of
             {ok, State2} ->
                 {reply, ok, State2};
-            {error, Reason, State2} ->
-                {reply, {error, Reason}, State2}
+            {error, PutReason, State2} ->
+                {reply, {error, PutReason}, State2}
         end
-    catch Error:Reason2 ->
+    catch Error:Reason ->
         ?LOG_WARNING(
-            "Unreadable object discarded in handoff: ~p:~p", [Error, Reason2]),
+            "Unreadable object discarded in handoff: ~p:~p", [Error, Reason]),
             {reply, ok, State}
     end.
 
@@ -5259,5 +5262,18 @@ always_v1_test() ->
     % Confirm that the leveled backend will always be a v1 object
     ObjFmt = object_format(riak_kv_leveled_backend, undefined),
     ?assertEqual(v1, ObjFmt).
+
+decode_v0_handoff_test() ->
+    BadTuple = riak_object:bad_tuple(),
+    BadObj = term_to_binary({encode_raw, {<<"B">>, <<"K">>, BadTuple}}),
+    S = #state{},
+    AtomName = <<"some_unprobablename_1919">>,
+    ?assertException(error, badarg, binary_to_existing_atom(AtomName, utf8)),
+    ?assertMatch(
+        {reply, ok, S},
+        handle_handoff_data(BadObj, S)
+    ),
+    ?assertException(error, badarg, binary_to_existing_atom(AtomName, utf8)).
+    
 
 -endif.

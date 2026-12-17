@@ -25,6 +25,7 @@
 -module(riak_object).
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
+-export([bad_tuple/0]).
 -endif.
 -include("riak_kv_wm_raw.hrl").
 -include("riak_object.hrl").
@@ -1436,15 +1437,21 @@ nextgenrepl_decode(B, K, false, false, ObjBin) ->
     riak_object:from_binary(B, K, ObjBin).
 
 %% @doc Convert binary object to riak object
--spec from_binary(bucket(),key(),binary()) ->
+-spec from_binary(
+    bucket(),
+    key(),
+    binary()
+) ->
     riak_object() | {error, 'bad_object_format'} | proxy_object().
 from_binary(B, K, <<131, _Rest/binary>>=ObjTerm) ->
-    case binary_to_term(ObjTerm) of
+    case riak_kv_util:safe_decode(ObjTerm, infinity) of
         {proxy_object, HeadBin, ObjSize, Fetcher} ->
             RObj = from_binary(B, K, HeadBin),
-            #p_object{r_object = RObj,
-                        proxy = Fetcher,
-                        size = ObjSize};
+            #p_object{
+                r_object = RObj,
+                proxy = Fetcher,
+                size = ObjSize
+            };
         T ->
             T
     end;
@@ -2656,6 +2663,14 @@ vclock_decode_speed_tester(ClockSize) ->
     ),
     ?assertMatch(LegacyDecodedClocks, NewDecodedClocks).
 
+bad_v0_object_test() ->
+    BadTuple = bad_tuple(),
+    ?assertException(
+        error,
+        badarg,
+        from_binary(<<"B">>, <<"K">>, BadTuple)
+    ).
+
 vclock_size_test_() ->
     {timeout, 60, fun vclock_size_tester/0}.
 
@@ -2755,8 +2770,6 @@ nextgenrepl() ->
         nextgenrepl_decode(
             nextgenrepl_encode(repl_v1, {reap, {B, K, ACZ, LMD}}, true)),
     ?assertEqual(ACZ, ACZ1).
-
-
 
 
 verify_contents([], []) ->
@@ -2951,5 +2964,13 @@ trim_values(<<ValueLen:32/integer, _ValueBin:ValueLen/binary,
     trim_values(Rest,
                 <<AccBin/binary,
                     0:32/integer, MetaLen:32/integer, MetaBin/binary>>).
+
+bad_tuple() ->
+    << 
+        131:8/integer, 104:8/integer, 2:8/integer,
+        119:8/integer, 24:8/integer,
+        "some_unprobablename_1919",
+        109:8/integer, 1:32/integer, 0:8/integer
+    >>.
 
 -endif.
