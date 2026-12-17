@@ -5267,12 +5267,13 @@ decode_v0_handoff_test() ->
     BadTuple = riak_object:bad_tuple(),
     BadObj = term_to_binary({encode_raw, {<<"B">>, <<"K">>, BadTuple}}),
     S = #state{},
-    % We don't learn much here -
-    % also tested in riak_object:bad_v0_object_test/0
+    AtomName = <<"some_unprobablename_1919">>,
+    ?assertException(error, badarg, binary_to_existing_atom(AtomName, utf8)),
     ?assertMatch(
         {reply, ok, S},
         handle_handoff_data(BadObj, S)
-    ).
+    ),
+    ?assertException(error, badarg, binary_to_existing_atom(AtomName, utf8)).
     
 
 -endif.
