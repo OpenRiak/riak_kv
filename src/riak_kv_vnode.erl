@@ -2911,11 +2911,14 @@ handle_handoff_data(BinObj, State) ->
         {BKey, Val} = decode_binary_object(BinObj),
         {B, K} = BKey,
         case do_handoff_put(
-                BKey, riak_object:from_binary(B, K, Val), State) of
+            BKey,
+            riak_object:from_binary(B, K, Val),
+            State
+        ) of
             {ok, State2} ->
                 {reply, ok, State2};
-            {error, Reason, State2} ->
-                {reply, {error, Reason}, State2}
+            {error, PutReason, State2} ->
+                {reply, {error, PutReason}, State2}
         end
     catch Error:Reason2 ->
         ?LOG_WARNING(
@@ -5259,5 +5262,23 @@ always_v1_test() ->
     % Confirm that the leveled backend will always be a v1 object
     ObjFmt = object_format(riak_kv_leveled_backend, undefined),
     ?assertEqual(v1, ObjFmt).
+
+decode_v0_handoff_test() ->
+    BadTuple =
+        << 
+            131:8/integer, 104:8/integer, 2:8/integer,
+            119:8/integer, 24:8/integer,
+            "some_unprobablename_1919",
+            109:8/integer, 1:32/integer, 0:8/integer
+        >>,
+    BadObj = term_to_binary({encode_raw, {<<"B">>, <<"K">>, BadTuple}}),
+    S = #state{},
+    % We don't learn much here -
+    % also tested in riak_object:bad_v0_object_test/0
+    ?assertMatch(
+        {reply, ok, S},
+        handle_handoff_data(BadObj, S)
+    ).
+    
 
 -endif.
