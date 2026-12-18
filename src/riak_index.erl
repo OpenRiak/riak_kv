@@ -304,7 +304,17 @@ to_index_query(?CURRENT_2I_VERSION, Args) ->
                 undefined ->
                     {ok, Req1};
                 _ ->
-                    apply_continuation(Req1, decode_continuation(Cont))
+                    % The continuation is supplied by the client, and
+                    % decode_continuation/1 raises on a value that is not
+                    % valid base64 or not a continuation that this module
+                    % made.  Reject the query rather than crash the caller.
+                    try decode_continuation(Cont) of
+                        LastResult ->
+                            apply_continuation(Req1, LastResult)
+                    catch
+                        error:_ ->
+                            {error, {invalid_continuation, Cont}}
+                    end
             end;
         {{error, _} = Err, _} ->
             Err;
@@ -822,5 +832,33 @@ parse_object_test() ->
           {<<"$key">>, <<"ignored">>}
          ])).
 -endif. % SLF_BROKEN_TEST
+
+bad_continuation_test() ->
+    Args =
+        [{field, <<"field_bin">>},
+            {start_term, <<"A">>}, {end_term, <<"Z">>}],
+    Cont = make_continuation([{<<"B">>, <<"K1">>}]),
+    ?assertMatch(
+        {ok, ?KV_INDEX_Q{start_term = <<"B">>, start_key = <<"K1">>}},
+        to_index_query([{continuation, Cont}|Args])
+    ),
+    UnknownAtom =
+        <<131, 100, 0, 18, "riak_index_no_atom">>,
+    TermWithoutKey = term_to_binary({1, 2}),
+    lists:foreach(
+        fun(BadCont) ->
+            ?assertMatch(
+                {error, {invalid_continuation, BadCont}},
+                to_index_query([{continuation, BadCont}|Args])
+            )
+        end,
+        [
+            "not base64!",
+            <<"g2QAA">>,
+            base64:encode(UnknownAtom),
+            base64:encode(TermWithoutKey)
+        ]
+    ),
+    ?assertError(badarg, binary_to_existing_atom(<<"riak_index_no_atom">>)).
 
 -endif.
