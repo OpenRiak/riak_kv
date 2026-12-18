@@ -80,7 +80,8 @@
 -type last_result() :: {value(), key()} | key().
 -type value() :: binary() | integer().
 -type key() :: binary().
--type continuation() :: binary() | undefined. %% encoded last_result().
+-type continuation() :: binary() | string() | undefined.
+    %% encoded last_result().
 
 -type query_version() :: v1 | v2 | v3.
 
@@ -503,8 +504,35 @@ make_continuation(L) ->
 -spec decode_continuation(continuation() | undefined) -> last_result() | undefined.
 decode_continuation(undefined) ->
     undefined;
-decode_continuation(Bin) ->
-    binary_to_term(base64:decode(Bin)).
+decode_continuation(
+    <<131:8/integer, 109:8/integer, L:32/integer, Rest/binary>>
+) when byte_size(Rest) == L ->
+    % Binary key only
+    Rest;
+decode_continuation(
+    <<
+    131:8/integer, 104:8/integer, 2:8/integer,
+    109:8/integer, LV:32/integer, RV:LV/binary,
+    109:8/integer, LK:32/integer, RK:LK/binary
+    >>
+) ->
+    % Binary term and binary Key
+    {RV, RK};
+decode_continuation(
+    <<
+    131:8/integer, 104:8/integer, 2:8/integer,
+    Rest/binary
+    >> = Continuation
+) ->
+    % Term is an integer
+    case riak_kv_util:check_integer(Rest) of
+        <<109:8/integer, LK:32/integer, _RK:LK/binary>> ->
+            riak_kv_util:safe_decode(Continuation) 
+    end;
+decode_continuation(<<>>) ->
+    undefined;
+decode_continuation(BinOrString) ->
+    decode_continuation(base64:decode(BinOrString)).
 
 %% @doc add the `timeout' option tuple to the `Opts' proplist. if `Timeout' is
 %% undefined then the `app.config' property `{riak_kv, seconady_index timeout}'
@@ -714,6 +742,56 @@ parse_object_hook_test() ->
           {<<"field_foo">>, <<"fail">>}
          ])).
 
+decode_continuation_test() ->
+    C0 = <<"Key0">>,
+    C1 = {<<"Term1">>, <<"Key1">>},
+    C2 = {2, <<"Key2">>},
+    C3 = {-3, <<"Key3">>},
+    CL = {234567, <<"KeyL">>},
+    CXL = {1 bsl 80, <<"KeyXL">>},
+    CXXL = {-(1 bsl 10000), <<"KeyXXL">>},
+
+    B0 = make_continuation([C0]),
+    B1 = make_continuation([C1]),
+    B2 = make_continuation([C2]),
+    B3 = make_continuation([C3]),
+    BL = make_continuation([CL]),
+    BXL = make_continuation([CXL]),
+    BXXL = make_continuation([CXXL]),
+    ?assertMatch(C0, decode_continuation(B0)),
+    ?assertMatch(C1, decode_continuation(B1)),
+    ?assertMatch(C2, decode_continuation(B2)),
+    ?assertMatch(C3, decode_continuation(B3)),
+    ?assertMatch(CL, decode_continuation(BL)),
+    ?assertMatch(CXL, decode_continuation(BXL)),
+    ?assertMatch(CXXL, decode_continuation(BXXL)).
+
+decode_continuation_string_test() ->
+    C0 = <<"Key0">>,
+    C1 = {<<"Term1">>, <<"Key1">>},
+    C2 = {2, <<"Key2">>},
+    C3 = {-3, <<"Key3">>},
+    CL = {234567, <<"KeyL">>},
+    CXL = {1 bsl 80, <<"KeyXL">>},
+    CXXL = {-(1 bsl 10000), <<"KeyXXL">>},
+
+    B0 = base64:encode_to_string(term_to_binary(C0)),
+    B1 = base64:encode_to_string(term_to_binary(C1)),
+    B2 = base64:encode_to_string(term_to_binary(C2)),
+    B3 = base64:encode_to_string(term_to_binary(C3)),
+    BL = base64:encode_to_string(term_to_binary(CL)),
+    BXL = base64:encode_to_string(term_to_binary(CXL)),
+    BXXL = base64:encode_to_string(term_to_binary(CXXL)),
+    ?assertMatch(C0, decode_continuation(B0)),
+    ?assertMatch(C1, decode_continuation(B1)),
+    ?assertMatch(C2, decode_continuation(B2)),
+    ?assertMatch(C3, decode_continuation(B3)),
+    ?assertMatch(CL, decode_continuation(BL)),
+    ?assertMatch(CXL, decode_continuation(BXL)),
+    ?assertMatch(CXXL, decode_continuation(BXXL)).
+
+decode_continuation_empty_test() ->
+    ?assertMatch(undefined, decode_continuation("")).
 
 -ifdef(SLF_BROKEN_TEST).
 parse_object_test() ->

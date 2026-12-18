@@ -560,6 +560,17 @@ handle_cast({no_check, ReqID, From, _}, State) ->
             From ! {ReqID, {no_check, 0}}
     end,
     {noreply, State, ?LOOP_TIMEOUT};
+handle_cast({WorkItem, ReqID, From, Now}, #state{scope = disabled} = State)
+        when WorkItem == all_check; WorkItem == day_check;
+            WorkItem == hour_check; WorkItem == range_check;
+            WorkItem == auto_check ->
+    % There is nothing in scope to compare, so the check is answered as a
+    % no_check rather than falling through to a handler that expects all or
+    % bucket scope
+    ?LOG_INFO(
+        "Ignoring work_item=~w reqid=~w as ttaaefs_scope=disabled",
+        [WorkItem, ReqID]),
+    handle_cast({no_check, ReqID, From, Now}, State);
 handle_cast({all_check, ReqID, From, _Now}, State) ->
     {LNVal, RNVal, Filter, NextBucketList, Ref} =
         case State#state.scope of
@@ -2124,5 +2135,25 @@ seglist_test() ->
     ?assertMatch(8192, length(SL8)),
     LengthCheck(SL8, 8),
     AlignmentCheck(SL8, 8).
+
+disabled_scope_test() ->
+    State = #state{scope = disabled},
+    lists:foreach(
+        fun({WorkItem, ReqID}) ->
+            ?assertMatch(
+                {noreply, State, ?LOOP_TIMEOUT},
+                handle_cast(
+                    {WorkItem, ReqID, self(), os:timestamp()}, State)
+            ),
+            receive
+                {ReqID, Reply} ->
+                    ?assertMatch({no_check, 0}, Reply)
+            after 1000 ->
+                ?assert(false)
+            end
+        end,
+        [{all_check, 1}, {day_check, 2}, {hour_check, 3},
+            {range_check, 4}, {auto_check, 5}]
+    ).
 
 -endif.

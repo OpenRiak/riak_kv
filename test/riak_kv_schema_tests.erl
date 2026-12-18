@@ -76,6 +76,9 @@ basic_schema_test() ->
 
     cuttlefish_unit:assert_config(Config, "riak_kv.delete_mode", 3000),
 
+    %% Default block list
+    cuttlefish_unit:assert_config(Config, "riak_kv.api_block_list", [mapreduce]),
+
     %% Default Bucket Properties
     cuttlefish_unit:assert_config(Config, "riak_core.default_bucket_props.pr", 0),
     cuttlefish_unit:assert_config(Config, "riak_core.default_bucket_props.r", quorum),
@@ -284,6 +287,88 @@ all_check_window_test() ->
         ["priv/riak_kv.schema"], Conf, context(), predefined_schema()),
     
     cuttlefish_unit:assert_config(Config, "riak_kv.ttaaefs_allcheck_window", {18, 5}).
+
+block_list_test() ->
+    ConfigEmpty =
+        cuttlefish_unit:generate_templated_config(
+            ["priv/riak_kv.schema"],
+            [{["api_block_list"], ""}],
+            context(),
+            predefined_schema()
+        ),
+
+    cuttlefish_unit:assert_config(ConfigEmpty, "riak_kv.api_block_list", []),
+
+    ConfigMulti =
+        cuttlefish_unit:generate_templated_config(
+            ["priv/riak_kv.schema"],
+            [
+                {
+                    ["api_block_list"],
+                    "mapreduce, aaefold, list, index"
+                }
+            ],
+            context(),
+            predefined_schema()
+        ),
+
+    cuttlefish_unit:assert_config(
+        ConfigMulti,
+        "riak_kv.api_block_list",
+        [mapreduce, aaefold, list, index]
+    ),
+    
+    ConfigMultiNoWS =
+        cuttlefish_unit:generate_templated_config(
+            ["priv/riak_kv.schema"],
+            [
+                {
+                    ["api_block_list"],
+                    "mapreduce,aaefold,list,index"
+                }
+            ],
+            context(),
+            predefined_schema()
+        ),
+
+    cuttlefish_unit:assert_config(
+        ConfigMultiNoWS,
+        "riak_kv.api_block_list",
+        [mapreduce, aaefold, list, index]
+    ),
+    
+    ConfigTypo =
+        cuttlefish_unit:generate_templated_config(
+            ["priv/riak_kv.schema"],
+            [
+                {
+                    ["api_block_list"],
+                    "list, aae_fold"
+                }
+            ],
+            context(),
+            predefined_schema()
+        ),
+
+    {error, transform_datatypes, _} = ConfigTypo,
+    {error, transform_datatypes, {errorlist, InnerError}} = ConfigTypo,
+    [{error, {transform_type, Param}}, DetailedError] = InnerError,
+    
+    ?assertMatch("api_block_list", Param),
+    ?assertMatch(
+        {
+            error,
+            {
+                enum_name,
+                {
+                    "aae_fold",
+                    ["mapreduce","list","index", "aaefold"]
+                }
+            }
+        },
+        DetailedError
+    )
+    .
 
 delete_mode_test() ->
     ConfigKeep =

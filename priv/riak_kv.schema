@@ -1779,3 +1779,29 @@
     {default, disabled},
     {commented, disabled}
 ]}.
+
+%% @doc API block list (when security not enabled)
+%% A list of API functions that are blocked by default on the API, unless
+%% riak security is enabled.
+%%
+%% The possible values in the (comma-separated) list are:
+%% - mapreduce (blocked by default)
+%% - list (covers list keys and list buckets)
+%% - index (covers 2i and query api)
+%% - aaefold (block will be overridden on http by permit_insecure_http_ops)
+%%
+%% If riak security is enabled, the list will be ignored, and grants will be
+%% managed only via riak security.  The list is only relevant when security is
+%% not enabled.
+%%
+%% Entries will be accepted as a comma-separated list (e.g. `mapred, list`).
+%%
+%% Note that mapred is disabled by default as the availability of this feature
+%% is considered insecure without strict controls limited access to trusted
+%% clients - the map/reduce API will expose a Riak cluster to a broad set of
+%% vulnerabilities.  Do not enable this without both enabling further security
+%% controls e.g. via riak security or within the infrastructure
+{mapping, "api_block_list", "riak_kv.api_block_list", [
+  {datatype, {list, {enum, [mapreduce, list, index, aaefold]}}},
+  {default, "mapreduce"}
+]}.

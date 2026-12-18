@@ -144,6 +144,7 @@ start(Partition, Config) ->
     TOL = app_helper:get_prop_or_env(snapshot_timeout_long, Config, leveled),
     LOL = app_helper:get_prop_or_env(log_level, Config, leveled),
     PCL = app_helper:get_prop_or_env(ledger_pagecachelevel, Config, leveled),
+    LVV = app_helper:get_prop_or_env(ledger_value_version, Config, leveled),
 
     BackendPause = app_helper:get_env(riak_kv, backend_pause_ms, ?PAUSE_TIME),
     LCR = app_helper:get_env(riak_kv, leveled_reload_recalc, false),
@@ -192,7 +193,8 @@ start(Partition, Config) ->
                     {journalcompaction_scoreonein, max(1, CRD div CSP)},
                     {snapshot_timeout_short, TOS},
                     {snapshot_timeout_long, TOL},
-                    {reload_strategy, [{?RIAK_TAG, ReloadStrategy}]}
+                    {reload_strategy, [{?RIAK_TAG, ReloadStrategy}]},
+                    {ledger_value_version, LVV}
                 ],
             {ok, Bookie} = leveled_bookie:book_start(StartOpts),
             Ref = make_ref(),

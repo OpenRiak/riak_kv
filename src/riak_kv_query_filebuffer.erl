@@ -1,6 +1,9 @@
 %% -*- mode: erlang; erlang-indent-level: 4; indent-tabs-mode: nil -*-
 %% -------------------------------------------------------------------
 %%
+%% Copyright (c) 2026 Martin Sumner.
+%% Copyright (c) 2026 Arthur Tumanyen.
+%% 
 %% This file is provided to you under the Apache License,
 %% Version 2.0 (the "License"); you may not use this file
 %% except in compliance with the License.  You may obtain
@@ -124,7 +127,7 @@ aggregate_results(Pid, Results) when is_list(Results) ->
     gen_server:cast(Pid, {aggregate_results, Results}).
 
 -spec return_results(
-    {node(), pid(), binary()} | binary(),
+    {node(), pid(), binary()} | binary() | unknown_node | invalid,
     pos_integer(),
     riak_object:bucket()
 ) ->
@@ -176,6 +179,9 @@ return_results({Node, Pid, Reference}, MaxResults, B) ->
                 ),
                 {error, unexpected_error}
     end;
+return_results(unknown_node, _MaxResults, _B) ->
+    ?LOG_WARNING("Queue reference received for an unknown node"),
+    {error, node_unreachable};
 return_results(_UnexpectedRefFormat, _MaxResults, _B) ->
     ?LOG_WARNING("Queue reference received in unexpected format"),
     {error, unexpected_reference_format}.
@@ -365,9 +371,42 @@ check_pid(Pid) ->
 encode_ref(Ref) ->
     safe_encode(term_to_binary({node(), self(), Ref})).
 
--spec decode_ref(binary()) -> {node(), pid(), binary()}.
+-spec decode_ref(binary()) -> {node(), pid(), binary()}|unknown_node|invalid.
 decode_ref(B64Ref) ->
-    binary_to_term(safe_decode(B64Ref)).
+    BinRef =
+        try
+            safe_decode(B64Ref)
+        catch
+            error:_ ->
+                <<>>
+        end,
+    case validate_ref(BinRef) of
+        true ->
+            try
+                riak_kv_util:safe_decode(BinRef)
+            catch
+                error:_ ->
+                    unknown_node
+            end;
+        false ->
+            invalid
+    end.
+
+-spec validate_ref(binary()) -> boolean().
+validate_ref(<<131:8/integer, 104:8/integer, 3:8/integer, Rem/binary>>) ->
+    case riak_kv_util:check_atom(Rem) of
+        {true, NextRem} ->
+            case riak_kv_util:check_pid(NextRem) of
+                {true, <<109:8/integer, L:32/integer, _B:L/binary>>} ->
+                    true;
+                _ ->
+                    false
+            end;
+        false ->
+            false
+    end;
+validate_ref(_) ->
+    false.
 
 -if(?OTP_RELEASE < 26).
 safe_encode(Bin) ->
@@ -651,6 +690,138 @@ urlsafe_encode_test() ->
         end,
         RandomNoise
     ).
+
+bad_reference_test() ->
+    %% Based on proposed test from Arthur Tumanyen
+    UnknownNode =
+        <<131, 104, 3,
+            100, 0, 26, "xx_riak_kv_no_node@nowhere",
+            103, 100, 0, 13, "nonode@nohost", 0:32, 0:32, 0,
+            109, 2:32, "QN"
+            >>,
+    lists:foreach(
+        fun(BadRef) ->
+            ?assertMatch(
+                {error, unexpected_reference_format},
+                return_results(BadRef, 10, <<"B">>)
+            )
+        end,
+        [
+            <<"not base64!">>,
+            <<>>,
+            safe_encode(<<"not a term">>),
+            safe_encode(term_to_binary({node(), self()})),
+            safe_encode(term_to_binary({node(), not_a_pid, <<"R">>})),
+            safe_encode(<<131, 104, 3, 100, 0, 23, "riak_kv_no_node@nowhere">>)
+        ]
+    ),
+    ?assertMatch(
+        {error, node_unreachable},
+        return_results(safe_encode(UnknownNode), 10, <<"B">>)
+    ),
+    ?assertError(
+        badarg,
+        binary_to_existing_atom(<<"riak_kv_no_node@nowhere">>)
+    ).
+
+good_reference_test() ->
+    OTP22 =
+        <<
+            131,104,3,100,0,13,110,111,110,111,100,101,64,110,111,
+            104,111,115,116,103,100,0,13,110,111,110,111,100,101,64,
+            110,111,104,111,115,116,0,0,0,82,0,0,0,0,0,109,0,0,0,2,
+            81,78
+        >>,
+    OTP24 =
+        <<
+            131,104,3,100,0,13,110,111,110,111,100,101,64,110,111,
+            104,111,115,116,88,100,0,13,110,111,110,111,100,101,64,
+            110,111,104,111,115,116,0,0,0,83,0,0,0,0,0,0,0,0,109,0,
+            0,0,2,81,78
+        >>,
+    OTP26 =
+        <<
+            131,104,3,119,13,110,111,110,111,100,101,64,110,111,104,
+            111,115,116,88,119,13,110,111,110,111,100,101,64,110,
+            111,104,111,115,116,0,0,0,89,0,0,0,0,0,0,0,0,109,0,0,0,
+            2,81,78
+        >>,
+    ?assert(validate_ref(OTP22)),
+    ?assert(validate_ref(OTP24)),
+    ?assert(validate_ref(OTP26)),
+    
+    WithLongUnicodeNodeName =
+        <<
+            131,104,3,118,1,41,118,101,114,121,108,111,110,103,104,
+            111,115,116,110,97,109,101,95,109,117,99,104,108,111,
+            110,103,101,114,116,104,97,110,109,105,103,104,98,101,
+            101,120,112,101,99,116,101,100,95,98,117,116,115,116,
+            105,108,108,105,110,116,104,101,111,114,121,115,117,112,
+            112,111,114,116,101,100,95,97,110,100,115,116,105,108,
+            108,110,101,101,100,115,116,111,98,101,108,111,110,103,
+            101,114,95,110,111,101,118,101,110,108,111,110,103,101,
+            114,95,108,111,110,103,119,97,121,116,111,103,111,95,
+            112,101,114,104,97,115,112,108,111,110,103,101,110,111,
+            117,103,104,110,111,119,95,111,107,117,110,105,99,111,
+            100,101,95,226,164,129,226,163,183,226,179,189,226,172,
+            145,226,172,141,226,146,130,226,166,190,226,164,168,226,
+            175,167,226,129,152,226,191,186,226,164,177,226,176,131,
+            226,168,133,226,187,164,226,162,144,226,182,149,226,148,
+            160,226,152,178,226,151,147,226,183,148,226,138,138,226,
+            150,154,226,156,136,226,134,166,226,175,180,226,152,188,
+            226,167,165,226,143,177,226,168,148,226,148,179,226,176,
+            177,226,148,154,226,158,135,226,135,172,226,181,141,226,
+            151,160,226,170,176,226,149,136,226,131,155,226,156,165,
+            226,164,148,226,157,155,226,143,188,226,160,129,64,49,
+            50,55,46,48,46,48,46,49,88,119,13,110,111,110,111,100,
+            101,64,110,111,104,111,115,116,0,0,0,88,0,0,0,0,0,0,0,0,
+            109,0,0,0,2,81,78
+        >>,
+    ?assert(validate_ref(WithLongUnicodeNodeName))
+    .
+
+truncated_reference_test() ->
+    T1 =
+        <<
+            131,104,3,100,0,13,110,111
+        >>,
+    T2 =
+        <<
+            131,104,3,100,0,13,110,111,110,111,100,101,64,110,111,
+            104,111,115,116,88,100,0
+        >>,
+    T3 =
+        <<
+            131,104,3,119,13,110,111,110,111,100,101,64,110,111,104,
+            111,115,116,88,119,13,110,111,110,111,100,101,64,110,
+            111,104,111,115,116,0,0,0,89,0,0,0,0
+        >>,
+    T4 =
+        <<
+            131,104,3,118,1,41,118
+        >>,
+    T5 =
+        <<
+            131,104,3,100,0,13,110,111,110,111,100,101,64,110,111,
+            104,111,115,116,103,100,0,13,110,111,110,111,100,101,64,
+            110,111,104,111,115,116,0,0,0,82,0,0,0
+        >>,
+    lists:foreach(
+        fun(BadRef) ->
+            ?assertMatch(
+                {error, unexpected_reference_format},
+                return_results(BadRef, 10, <<"B">>)
+            )
+        end,
+        [
+            safe_encode(T1),
+            safe_encode(T2),
+            safe_encode(T3),
+            safe_encode(T4),
+            safe_encode(T5)
+        ]
+    ).
+
 
 -endif.
 
