@@ -44,19 +44,24 @@
 
 -export_type([option/0, options/0, detail/0, detail_info/0]).
 
--compile({nowarn_deprecated_function, [
-    {gen_fsm, start_link, 3},
-    {gen_fsm, send_event, 2}
-]}).
+-compile(
+    [
+        {
+            nowarn_deprecated_function, 
+            [
+                {gen_fsm, start_link, 3},
+                {gen_fsm, send_event, 2}
+            ]
+        },
+    nowarn_deprecated_callback
+    ]
+).
 
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
 -endif.
 -include_lib("kernel/include/logger.hrl").
--include("riak_kv_vnode.hrl").
--include("riak_kv_wm_raw.hrl").
 -include("riak_kv_types.hrl").
--include("riak_kv_dtrace.hrl").
 -include("riak_kv_capability.hrl").
 
 -type detail_info() :: timing.

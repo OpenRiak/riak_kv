@@ -25,6 +25,7 @@
 %%
 -module(riak_kv_get_fsm).
 -behaviour(gen_fsm).
+
 -export([start/6, start_link/6, start/4, start_link/4]).
 -export([init/1, handle_event/3, handle_sync_event/4,
          handle_info/3, terminate/3, code_change/4]).
@@ -43,6 +44,8 @@
 -endif.
 -include_lib("kernel/include/logger.hrl").
 -include("riak_kv_capability.hrl").
+
+-compile([nowarn_deprecated_callback]).
 
 -type detail() :: timing |
                   vnodes.

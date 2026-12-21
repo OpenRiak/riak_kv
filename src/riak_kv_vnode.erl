@@ -111,7 +111,6 @@
 
 -include("riak_kv_vnode.hrl").
 -include("riak_kv_index.hrl").
--include("riak_kv_map_phase.hrl").
 -include("riak_kv_types.hrl").
 -include("riak_kv_capability.hrl").
 
