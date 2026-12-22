@@ -899,17 +899,26 @@ finalize_upgrade(Dir) ->
 %% ===================================================================
 -ifdef(TEST).
 
+%% start/2 schedules its merge check (and any sync or upgrade check) as a
+%% timer on the calling process, and stop/1 does not cancel it.  Each test
+%% that starts a backend runs in its own process, so that the timer does not
+%% fire later into the mailbox of whichever test is then running in the shared
+%% eunit process.
+
 simple_test_() ->
     Path = riak_core_test_util:get_test_dir("bitcask-backend", true),
     application:set_env(bitcask, data_root, ""),
-    backend_test_util:standard_test_gen(?MODULE, [{data_root, Path}]).
+    {spawn, backend_test_util:standard_test_gen(?MODULE, [{data_root, Path}])}.
 
 custom_config_test_() ->
     Path = riak_core_test_util:get_test_dir("bitcask-backend", true),
     application:set_env(bitcask, data_root, ""),
-    backend_test_util:standard_test_gen(?MODULE, [{data_root, Path}]).
+    {spawn, backend_test_util:standard_test_gen(?MODULE, [{data_root, Path}])}.
 
-startup_data_dir_test() ->
+startup_data_dir_test_() ->
+    {spawn, fun startup_data_dir_tester/0}.
+
+startup_data_dir_tester() ->
     Path = riak_core_test_util:get_test_dir("bitcask-backend", true),
     Config = [{data_root, Path}],
     %% Start the backend
@@ -921,7 +930,10 @@ startup_data_dir_test() ->
     ?assertCmd("rm -rf " ++ Path),
     ?assertEqual(["42"], DataDirs).
 
-drop_test() ->
+drop_test_() ->
+    {spawn, fun drop_tester/0}.
+
+drop_tester() ->
     Path = riak_core_test_util:get_test_dir("bitcask-backend", true),
     Config = [{data_root, Path}],
     %% Start the backend
@@ -950,7 +962,10 @@ get_data_dir_test() ->
     %% Check the results
     ?assertEqual({ok, "21"}, get_data_dir(Path, "21")).
 
-key_version_test() ->
+key_version_test_() ->
+    {spawn, fun key_version_tester/0}.
+
+key_version_tester() ->
     FoldKeysFun =
         fun(Bucket, Key, Acc) ->
                 [{Bucket, Key} | Acc]
