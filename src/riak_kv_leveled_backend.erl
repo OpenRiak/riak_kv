@@ -980,7 +980,8 @@ prop_leveled_backend() ->
         {snapshot_timeout_short, 900},
         {snapshot_timeout_long, 3600},
         {log_level, error},
-        {journal_objectcount, 100}
+        {journal_objectcount, 100},
+        {ledger_value_version, v3}
     ],
     ?SETUP(SetupFun, backend_eqc:prop_backend(?MODULE, false, BeProps)).
 
