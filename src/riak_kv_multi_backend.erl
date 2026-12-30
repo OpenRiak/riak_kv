@@ -687,9 +687,11 @@ backend_can_index_reformat(Mod, ModState) ->
 %% ===================================================================
 -ifdef(TEST).
 
+%% Tests that start a bitcask backend run in their own process, as the
+%% backend leaves its merge check timer on the calling process after stop/1.
 multi_backend_test_() ->
     BPath = riak_core_test_util:get_test_dir("bitcask-backend"),
-    {foreach,
+    {spawn, {foreach,
      fun() ->
              crypto:start(),
 
@@ -839,7 +841,7 @@ multi_backend_test_() ->
               }
       end
      ]
-    }.
+    }}.
 
 -ifdef(EQC).
 
@@ -893,7 +895,10 @@ async_fold_config() ->
 -endif. % EQC
 
 %% Check extra callback messages are ignored by backends
-extra_callback_test() ->
+extra_callback_test_() ->
+    {spawn, fun extra_callback_tester/0}.
+
+extra_callback_tester() ->
     %% Have to do some prep for bitcask
     BPath = riak_core_test_util:get_test_dir("bitcask-backend", true),
     EPath = riak_core_test_util:get_test_dir("eleveldb-backend", true),
