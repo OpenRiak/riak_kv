@@ -413,7 +413,7 @@ basic_session_request_tester() ->
     timer:sleep(1001),
     {1, 0, 1} = riak_kv_token_manager:stats(),
     timer:sleep(1000),
-    {0, 0, 0} = riak_kv_token_manager:stats(),
+    ok = wait_for_stats({0, 0, 0}),
 
     {true, SessionRef2} =
         session_local_request({token, <<"Batch2">>}, [], 1000, 2000),
@@ -462,7 +462,7 @@ basic_session_request_tester() ->
     end,
     {2, 2, 4} = riak_kv_token_manager:stats(),
     session_release(SessionRef2),
-    {1, 2, 3} = riak_kv_token_manager:stats(),
+    ok = wait_for_stats({1, 2, 3}),
     exit(P7, kill),
     timer:sleep(100),
     {1, 1, 2} = riak_kv_token_manager:stats(),
@@ -474,6 +474,19 @@ basic_session_request_tester() ->
     {1, 0, 1} = riak_kv_token_manager:stats(),
 
     gen_server:stop(riak_kv_token_manager).
+
+%% The token manager clears a grant on the 'DOWN' of the session process,
+%% and that signal is not ordered with the stats call from the test process,
+%% so wait for the stats rather than read them once.  If the expected stats
+%% are never reached, the test fails on its timeout.
+wait_for_stats(Expected) ->
+    case riak_kv_token_manager:stats() of
+        Expected ->
+            ok;
+        _ ->
+            timer:sleep(10),
+            wait_for_stats(Expected)
+    end.
 
 session_client_id_test_() ->
     {timeout, 10, fun session_client_id_tester/0}.
